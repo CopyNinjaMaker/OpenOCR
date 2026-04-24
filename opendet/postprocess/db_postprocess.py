@@ -215,7 +215,7 @@ class DBPostProcess(object):
         self.score_mode = kwargs.get('score_mode', self.score_mode)
         pred = outs_dict['maps']
         if kwargs.get('torch_tensor', True):
-            pred = pred.detach().cpu().numpy()
+            pred = pred.detach().float().cpu().numpy()
         pred = pred[:, 0, :, :]
         segmentation = pred > self.thresh
 

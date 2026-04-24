@@ -21,7 +21,7 @@ from tools.infer_rec import OpenRecognizer
 from tools.infer_det import OpenDetector
 from tools.infer_e2e import check_and_download_font, sorted_boxes
 from tools.engine.config import Config
-from tools.infer.utility import get_rotate_crop_image, get_minarea_rect_crop, draw_ocr_box_txt
+from tools.infer.utility import get_rotate_crop_image, get_poly_crop_image, draw_ocr_box_txt
 
 
 class OpenOCRParallel:
@@ -54,7 +54,8 @@ class OpenOCRParallel:
     def detect_text(self, image_list):
         """Single-threaded text detection for all images."""
         for image_id, (img_numpy, ori_img) in enumerate(image_list):
-            dt_boxes = self.text_detector(img_numpy=img_numpy)[0]['boxes']
+            dt_boxes = self.text_detector(
+                img_numpy=img_numpy, box_type=self.det_box_type)[0]['boxes']
             if dt_boxes is None:
                 self.results[image_id] = []  # If no boxes, set empty results
                 continue
@@ -65,7 +66,7 @@ class OpenOCRParallel:
                 tmp_box = np.array(box).astype(np.float32)
                 img_crop = (get_rotate_crop_image(ori_img, tmp_box)
                             if self.det_box_type == 'quad' else
-                            get_minarea_rect_crop(ori_img, tmp_box))
+                            get_poly_crop_image(ori_img, tmp_box))
                 img_crop_list.append(img_crop)
             self.queue.put(
                 (image_id, dt_boxes, img_crop_list

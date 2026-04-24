@@ -54,6 +54,8 @@ class ImgaugLikeResize(DualTransform):
 
     # Apply the same scaling transformation to keypoints (e.g., polygon points)
     def apply_to_keypoints(self, keypoints, scale=1.0, **params):
+        if len(keypoints) == 0:
+            return keypoints
         return np.array([(x * scale, y * scale) + tuple(rest)
                          for x, y, *rest in keypoints])
 
@@ -73,6 +75,8 @@ class AugmenterBuilder(object):
             'Flipud': 'VerticalFlip',
             'Affine': 'Affine',
             # Additional mappings can be added here if needed
+            'SafeRotate': 'SafeRotate',
+            'Rotate': 'Rotate',
         }
 
     # Recursive method to construct augmentation pipeline based on provided arguments
@@ -85,8 +89,11 @@ class AugmenterBuilder(object):
                 sequence = [self.build(value, root=False) for value in args]
                 return A.Compose(
                     sequence,
-                    keypoint_params=A.KeypointParams(format='xy',
-                                                     remove_invisible=False),
+                    keypoint_params=A.KeypointParams(
+                        format='xy',
+                        remove_invisible=False,
+                        label_fields=['kp_poly_ids'],
+                    ),
                 )
             else:
                 # Build individual augmenters for nested arguments
@@ -150,14 +157,13 @@ class AugmenterBuilder(object):
                     'p': 1.0
                 }
         elif augmenter_type == 'Affine':
-            # Map rotation to a tuple and ensure p=1.0 to apply transformation
             rotate = augmenter_args.get('rotate', 0)
             if isinstance(rotate, list):
                 rotate = tuple(rotate)
             elif isinstance(rotate, (int, float)):
                 rotate = (float(rotate), float(rotate))
             augmenter_args['rotate'] = rotate
-            augmenter_args['p'] = 1.0
+            augmenter_args['p'] = augmenter_args.get('p', 1.0)
             return augmenter_args
         else:
             # For other augmenters, ensure 'p' probability is specified
@@ -188,13 +194,20 @@ class IaaAugment:
                 {
                     'type': 'Affine',
                     'args': {
-                        'rotate': [-10, 10]
+                        'rotate': [-10, 10],
+                        'fill': (128, 128, 128)
                     }
                 },
                 {
                     'type': 'Resize',
                     'args': {
                         'size': [0.5, 3]
+                    }
+                },
+                {
+                    'type': 'Rotate',
+                    'args': {
+                        'limit': [-10, 10]
                     }
                 },
             ]
@@ -205,26 +218,55 @@ class IaaAugment:
         image = data['image']
 
         if self.augmenter:
-            # Flatten polygons to individual keypoints for transformation
+            # Flatten polygons to individual keypoints, recording each
+            # keypoint's polygon index so reconstruction is order-independent.
             keypoints = []
-            keypoints_lengths = []
-            for poly in data['polys']:
-                keypoints.extend([tuple(point) for point in poly])
-                keypoints_lengths.append(len(poly))
+            kp_poly_ids = []
+            for poly_idx, poly in enumerate(data['polys']):
+                for point in poly:
+                    keypoints.append(tuple(point))
+                    kp_poly_ids.append(poly_idx)
 
-            # Apply the augmentation pipeline to image and keypoints
-            transformed = self.augmenter(image=image, keypoints=keypoints)
+            transformed = self.augmenter(image=image,
+                                         keypoints=keypoints,
+                                         kp_poly_ids=kp_poly_ids)
             data['image'] = transformed['image']
 
-            # Extract transformed keypoints and reconstruct polygon structures
-            transformed_keypoints = transformed['keypoints']
+            # Reconstruct polys using labels — robust against any keypoint
+            # filtering that may happen inside albumentations.
+            n_polys = len(data['polys'])
+            poly_pts: list[list] = [[] for _ in range(n_polys)]
+            for kp, pid in zip(transformed['keypoints'],
+                               transformed['kp_poly_ids']):
+                poly_pts[int(pid)].append(kp[:2])
 
-            # Reassemble polygons from transformed keypoints
             new_polys = []
-            idx = 0
-            for length in keypoints_lengths:
-                new_poly = transformed_keypoints[idx:idx + length]
-                new_polys.append(np.array([kp[:2] for kp in new_poly]))
-                idx += length
-            data['polys'] = np.array(new_polys)
+            for pts in poly_pts:
+                if pts:
+                    new_polys.append(np.array(pts, dtype=np.float32))
+                else:
+                    # Polygon lost all points after augmentation; skip it.
+                    pass
+
+            if new_polys:
+                # Pad to uniform point count so np.array creates a 3-D array.
+                max_pts = max(len(p) for p in new_polys)
+                new_polys = [
+                    np.concatenate([p,
+                                    np.tile(p[-1:], (max_pts - len(p), 1))],
+                                   axis=0) if len(p) < max_pts else p
+                    for p in new_polys
+                ]
+                data['polys'] = np.array(new_polys, dtype=np.float32)
+            else:
+                data['polys'] = np.zeros((0, 4, 2), dtype=np.float32)
+
+            # Keep ignore_tags in sync if polys were dropped.
+            if len(data['polys']) != n_polys:
+                keep = [bool(pts) for pts in poly_pts]
+                data['ignore_tags'] = np.array(
+                    [t for t, k in zip(data['ignore_tags'], keep) if k])
+                data['texts'] = [
+                    t for t, k in zip(data['texts'], keep) if k
+                ]
         return data

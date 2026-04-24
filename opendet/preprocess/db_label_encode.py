@@ -12,8 +12,8 @@ warnings.simplefilter('ignore')
 
 class DetLabelEncode(object):
 
-    def __init__(self, **kwargs):
-        pass
+    def __init__(self, treat_ignore_text_as_valid=False, **kwargs):
+        self.treat_ignore_text_as_valid = treat_ignore_text_as_valid
 
     def __call__(self, data):
         label = data['label']
@@ -25,7 +25,7 @@ class DetLabelEncode(object):
             txt = label[bno]['transcription']
             boxes.append(box)
             txts.append(txt)
-            if txt in ['*', '###']:
+            if (not self.treat_ignore_text_as_valid) and txt in ['*', '###']:
                 txt_tags.append(True)
             else:
                 txt_tags.append(False)
@@ -37,7 +37,7 @@ class DetLabelEncode(object):
 
         data['polys'] = boxes
         data['texts'] = txts
-        data['ignore_tags'] = txt_tags
+        data['ignore_tags'] = txt_tags 
         return data
 
     def order_points_clockwise(self, pts):
@@ -111,7 +111,11 @@ class MakeBorderMap(object):
         padding.AddPath(subject, pyclipper.JT_ROUND,
                         pyclipper.ET_CLOSEDPOLYGON)
 
-        padded_polygon = np.array(padding.Execute(distance)[0])
+        padded = padding.Execute(distance)
+        if not padded:
+            warnings.warn(f"No padding for polygon: {polygon}")
+            return
+        padded_polygon = np.array(padded[0])
         cv2.fillPoly(mask, [padded_polygon.astype(np.int32)], 1.0)
 
         xmin = padded_polygon[:, 0].min()

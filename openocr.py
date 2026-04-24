@@ -21,6 +21,7 @@ import os
 import sys
 import argparse
 from typing import Optional, Dict
+import numpy as np
 
 __dir__ = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(__dir__)
@@ -493,7 +494,8 @@ For more information, visit: https://github.com/Topdu/OpenOCR
                     try:
                         results = openocr(
                             image_path=img_path,
-                            return_mask=args.return_mask
+                            return_mask=args.return_mask,
+                            box_type=args.det_box_type
                         )
 
                         boxes = results[0]['boxes']
@@ -502,13 +504,14 @@ For more information, visit: https://github.com/Topdu/OpenOCR
                         logger.info(f"   Found {len(boxes)} text regions, time: {elapse:.3f}s")
 
                         # Save results
-                        dt_boxes_json = [{'points': box.tolist()} for box in boxes]
+                        dt_boxes_json = [{
+                            'points': np.array(box).tolist()
+                        } for box in boxes]
                         fout.write(f"{img_path}\t{json.dumps(dt_boxes_json)}\n")
 
                         # Visualize if requested
                         if args.is_vis:
                             import cv2
-                            import numpy as np
                             src_img = cv2.imread(img_path)
                             for box in boxes:
                                 box = np.array(box).astype(np.int32).reshape((-1, 1, 2))
@@ -588,7 +591,8 @@ For more information, visit: https://github.com/Topdu/OpenOCR
                 image_path=args.input_path,
                 save_dir=args.output_path,
                 is_visualize=args.is_vis,
-                rec_batch_num=args.rec_batch_num
+                rec_batch_num=args.rec_batch_num,
+                box_type=args.det_box_type
             )
 
             logger.info(f"✅ OCR task completed. Results saved to {args.output_path}")

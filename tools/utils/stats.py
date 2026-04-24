@@ -39,13 +39,13 @@ class TrainingStats(object):
                     self.window_size)
             self.smoothed_losses_and_metrics[k].add_value(v)
 
-    def get(self, extras=None):
+    def get(self, extras=None, precision=6):
         stats = collections.OrderedDict()
         if extras:
             for k, v in extras.items():
                 stats[k] = v
         for k, v in self.smoothed_losses_and_metrics.items():
-            stats[k] = round(v.get_median_value(), 6)
+            stats[k] = round(v.get_median_value(), precision) if k != 'lr' else round(v.get_median_value(), precision+2)
 
         return stats
 

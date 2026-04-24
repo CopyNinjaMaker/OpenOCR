@@ -1,0 +1,232 @@
+Global:
+  device: gpu
+  epoch_num: &epoch_num 200
+  log_smooth_window: 20
+  print_batch_step: 500  #100
+  output_dir: ./output/det_repsvtr_db
+  save_epoch_step: [400, 25]
+  eval_batch_step:
+  - 0
+  - 1000
+  cal_metric_during_train: false # 不要改，回报错
+  copypaste_stop_epoch: 10 #20
+  checkpoints:
+  pretrained_model: zzz_pretrained/det_repsvtr_db/best.pth
+  save_inference_dir: null
+  use_tensorboard: true
+  use_amp: true
+  accumulation_steps: 4
+  infer_img:
+  save_res_path: ./checkpoints/det_db/predicts_db.txt
+  distributed: false
+  model_type: det
+  run_name: repvit_db_exp1
+  tb_log_dir: ./output/det_repsvtr_db/tb/repvit_db_exp1
+
+Architecture:
+  algorithm: DB_mobile
+  Backbone:
+    name: RepSVTR_det
+  Neck:
+    name: RSEFPN
+    out_channels: 96
+    shortcut: True
+  Head:
+    name: DBHead
+    k: 50
+  freeze_backbone: True
+  freeze_neck: True
+
+Loss:
+  name: DBLoss
+  balance_loss: true
+  main_loss_type: DiceLoss
+  alpha: 5
+  beta: 10
+  ohem_ratio: 3
+
+Optimizer:
+  name: AdamW
+  lr: 0.0001
+  weight_decay: 0.5
+  filter_bias_and_bn: False
+
+LRScheduler:
+  name: CosineAnnealingLR
+  warmup_epoch: 5
+
+PostProcess:
+  name: DBPostProcess
+  thresh: 0.3
+  box_thresh: 0.6
+  max_candidates: 1000
+  unclip_ratio: 1.5
+  score_mode: 'slow'
+
+Metric:
+  name: DetMetric
+  main_indicator: hmean
+
+Train:
+  dataset:
+    name: InterleaveDataSet
+    ignore_ratio: false # 忽略比例，直接转换为简单的concatdataset
+    total_length:     # 可选，不填则自动算
+    datasets:
+      - data_dir: opensource_dataset/icdar2015/text_localization
+        label_file_list:
+          - opensource_dataset/icdar2015/text_localization/train_icdar2015_label.txt
+        ratio: 1          
+      - data_dir: opensource_dataset/2003-05_ICDAR/
+        label_file_list:
+          - opensource_dataset/2003-05_ICDAR/icdar03_train_label.txt
+        ratio: 1          
+      - data_dir: opensource_dataset/2011-15_ICDAR/
+        label_file_list:
+          - opensource_dataset/2011-15_ICDAR/icdar11_train_label.txt
+        ratio: 1
+      - data_dir: opensource_dataset/2013-15_ICDAR/
+        label_file_list:
+          - opensource_dataset/2013-15_ICDAR/icdar13_train_label.txt
+        ratio: 1
+      - data_dir: opensource_dataset/2017_ICDAR/
+        label_file_list:
+          - opensource_dataset/2017_ICDAR/icdar17_train_label.txt
+        ratio: 1
+      - data_dir: opensource_dataset/2019_ICDAR/
+        label_file_list:
+          - opensource_dataset/2019_ICDAR/icdar19_train_label.txt
+        ratio: 1
+
+    transforms:
+    - DecodeImage:
+        img_mode: BGR
+        channel_first: false
+    - DetLabelEncode: null
+        # treat_ignore_text_as_valid: true
+    - CopyPaste: null
+    - IaaAugment:
+        augmenter_args:
+        - type: Fliplr
+          args:
+            p: 0.5
+        - type: SafeRotate #必须使用saferotate，如果使用rotate，当宽高不等时候，会导致polys超出边界，而albumentation的rotate不会进行clip处理，
+          args:
+            limit:
+            - -90
+            - -90
+            p: 0.1
+            border_mode: 0
+            fill:
+              - 128
+              - 128
+              - 128
+        # - type: Rotate
+        #   args:
+        #     limit:
+        #     - 90
+        #     - 90
+        #     p: 0.5
+        - type: Affine
+          args:
+            rotate:
+            - -10
+            - 10
+            p: 0
+            fill:
+              - 128
+              - 128
+              - 128
+            border_mode: 0
+        - type: Resize
+          args:
+            size:
+            - 0.5
+            - 3
+        - type: SafeRotate
+          args:
+            limit:
+            - -30
+            - 30
+            p: 0.1
+    - EastRandomCropData:
+        size:
+        - 640
+        - 640
+        max_tries: 50
+        keep_ratio: true
+    - MakeBorderMap:
+        shrink_ratio: 0.4
+        thresh_min: 0.3
+        thresh_max: 0.7
+        total_epoch: *epoch_num
+    - MakeShrinkMap:
+        shrink_ratio: 0.4
+        min_text_size: 8
+        total_epoch: *epoch_num
+    - NormalizeImage:
+        scale: 1./255.
+        mean:
+        - 0.485
+        - 0.456
+        - 0.406
+        std:
+        - 0.229
+        - 0.224
+        - 0.225
+        order: hwc
+    - ToCHWImage: null
+    - KeepKeys:
+        keep_keys:
+        - image
+        - threshold_map
+        - threshold_mask
+        - shrink_map
+        - shrink_mask
+  loader:
+    shuffle: true
+    drop_last: false
+    batch_size_per_card: 24
+    num_workers: 8
+
+Eval:
+  dataset:
+    name: SimpleDataSet
+    data_dir: opensource_dataset/icdar2015/text_localization/
+    label_file_list:
+      - opensource_dataset/icdar2015/text_localization/test_icdar2015_label.txt
+    transforms:
+    - DecodeImage:
+        img_mode: BGR
+        channel_first: false
+    - DetLabelEncode: null
+    - DetResizeForTest:
+        # image_shape: [1280, 1280]
+        # keep_ratio: True
+        # padding: True
+        limit_side_len: 960
+        limit_type: max
+    - NormalizeImage:
+        scale: 1./255.
+        mean:
+        - 0.485
+        - 0.456
+        - 0.406
+        std:
+        - 0.229
+        - 0.224
+        - 0.225
+        order: hwc
+    - ToCHWImage: null
+    - KeepKeys:
+        keep_keys:
+        - image
+        - shape
+        - polys
+        - ignore_tags
+  loader:
+    shuffle: false
+    drop_last: false
+    batch_size_per_card: 1
+    num_workers: 2
+profiler_options: null

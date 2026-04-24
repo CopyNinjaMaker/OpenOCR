@@ -72,7 +72,7 @@ def region_wise_random_select(regions, max_size):
     selected_values = []
     for index in selected_index:
         axis = regions[index]
-        xx = int(np.random.choice(axis, size=1))
+        xx = int(np.random.choice(axis, size=1)[0])
         selected_values.append(xx)
     xmin = min(selected_values)
     xmax = max(selected_values)
@@ -163,7 +163,7 @@ class EastRandomCropData(object):
         w = int(crop_w * scale)
         if self.keep_ratio:
             padimg = np.zeros((self.size[1], self.size[0], img.shape[2]),
-                              img.dtype)
+                              img.dtype)+128
             padimg[:h, :w] = cv2.resize(
                 img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w], (w, h))
             img = padimg
@@ -177,7 +177,13 @@ class EastRandomCropData(object):
         ignore_tags_crop = []
         texts_crop = []
         for poly, text, tag in zip(text_polys, texts, ignore_tags):
-            poly = ((poly - (crop_x, crop_y)) * scale).tolist()
+            poly = (poly - (crop_x, crop_y)) * scale
+            poly[:, 0] = np.clip(poly[:, 0], 0, w) if self.keep_ratio else np.clip(poly[:, 0], 0, self.size[0])
+            poly[:, 1] = np.clip(poly[:, 1], 0, h) if self.keep_ratio else np.clip(poly[:, 1], 0, self.size[1])
+            ratio = (poly[:, 0].max()-poly[:, 0].min())/((poly[:, 1].max()-poly[:, 1].min())+1e-6)
+            if ratio > 50 or ratio < 0.02:
+                continue
+            poly = poly.tolist()
             if not is_poly_outside_rect(poly, 0, 0, w, h):
                 text_polys_crop.append(poly)
                 ignore_tags_crop.append(tag)
@@ -271,3 +277,17 @@ class CropResize(object):
         # print(f"Images cropped and saved at {output_dir}.")
 
         return cropped_img_list, crop_positions
+
+
+
+class randomFlip(object):
+    def __init__(self, prob=0.5):
+        self.prob = prob
+
+    def __call__(self, data):
+        img = data['image']
+        if np.random.rand() < self.prob:
+            img = cv2.flip(img, 1)
+        data['image'] = img
+        
+        return data

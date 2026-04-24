@@ -19,7 +19,7 @@ from shapely.geometry import Polygon
 
 from .iaa_augment import IaaAugment
 from .crop_resize import is_poly_outside_rect
-from tools.infer.utility import get_rotate_crop_image
+from tools.infer.utility import get_rotate_crop_image, get_poly_crop_image
 
 
 class CopyPaste(object):
@@ -56,9 +56,17 @@ class CopyPaste(object):
         ext_image = cv2.cvtColor(ext_image, cv2.COLOR_BGR2RGB)
         src_img = Image.fromarray(src_img).convert('RGBA')
         for idx, poly, tag in zip(select_idxs, select_polys, select_ignores):
-            box_img = get_rotate_crop_image(ext_image, poly)
+            if len(poly) == 4:
+                box_img = get_rotate_crop_image(ext_image, poly)
+                alpha_mask = None
+                poly_in_crop = None
+            else:
+                box_img, alpha_mask, poly_in_crop = get_poly_crop_image(
+                    ext_image, poly, return_alpha_mask=True)
 
-            src_img, box = self.paste_img(src_img, box_img, src_polys)
+            src_img, box = self.paste_img(src_img, box_img, src_polys,
+                                          alpha_mask=alpha_mask,
+                                          poly_in_crop=poly_in_crop)
             if box is not None:
                 box = box.tolist()
                 for _ in range(len(box), point_num):
@@ -68,38 +76,75 @@ class CopyPaste(object):
                 src_ignores.append(tag)
         src_img = cv2.cvtColor(np.array(src_img), cv2.COLOR_RGB2BGR)
         h, w = src_img.shape[:2]
+        # Pasted N-point polygons may have more points than the original quads.
+        # Re-expand all entries to a uniform length by repeating the last point.
+        max_pts = max(len(p) for p in src_polys)
+        src_polys = [p + [p[-1]] * (max_pts - len(p)) for p in src_polys]
         src_polys = np.array(src_polys)
         src_polys[:, :, 0] = np.clip(src_polys[:, :, 0], 0, w)
         src_polys[:, :, 1] = np.clip(src_polys[:, :, 1], 0, h)
-        data['image'] = src_img
+        data['image'] = cv2.GaussianBlur(src_img, (5, 5), 1) # 做高斯模糊处理
         data['polys'] = src_polys
         data['texts'] = src_texts
         data['ignore_tags'] = np.array(src_ignores)
         return data
 
-    def paste_img(self, src_img, box_img, src_polys):
+    def paste_img(self, src_img, box_img, src_polys, alpha_mask=None,
+                  poly_in_crop=None):
         box_img_pil = Image.fromarray(box_img).convert('RGBA')
+
+        if alpha_mask is not None:
+            # Apply polygon mask as alpha so background fill is transparent.
+            # After rotation PIL rotates the whole RGBA (including alpha)
+            # so only the real polygon area gets pasted.
+            alpha_pil = Image.fromarray(alpha_mask.astype(np.uint8), mode='L')
+            box_img_pil.putalpha(alpha_pil)
+
         src_w, src_h = src_img.size
         box_w, box_h = box_img_pil.size
 
         angle = np.random.randint(0, 360)
-        box = np.array([[[0, 0], [box_w, 0], [box_w, box_h], [0, box_h]]])
-        box = rotate_bbox(box_img, box, angle)[0]
+        # bounding-rect box is always needed for select_coord overlap check
+        rect_box = np.array([[[0, 0], [box_w, 0], [box_w, box_h], [0, box_h]]])
+        rect_box = rotate_bbox(box_img, rect_box, angle)[0]
         box_img_pil = box_img_pil.rotate(angle, expand=1)
-        box_w, box_h = box_img_pil.width, box_img_pil.height
-        if src_w - box_w < 0 or src_h - box_h < 0:
+        rot_w, rot_h = box_img_pil.width, box_img_pil.height
+        if src_w - rot_w < 0 or src_h - rot_h < 0:
             return src_img, None
 
-        paste_x, paste_y = self.select_coord(src_polys, box, src_w - box_w,
-                                             src_h - box_h)
+        paste_x, paste_y = self.select_coord(src_polys, rect_box,
+                                             src_w - rot_w, src_h - rot_h)
         if paste_x is None:
             return src_img, None
-        box[:, 0] += paste_x
-        box[:, 1] += paste_y
-        r, g, b, A = box_img_pil.split()
+
+        _, _, _, A = box_img_pil.split()
         src_img.paste(box_img_pil, (paste_x, paste_y), mask=A)
 
-        return src_img, box
+        if poly_in_crop is not None:
+            # Transform the N-point polygon through the same rotation + translation.
+            # PIL rotate(angle, expand=1) is CCW; matches cv2.getRotationMatrix2D.
+            rangle = np.deg2rad(angle)
+            orig_h, orig_w = box_img.shape[:2]
+            nw = abs(np.sin(rangle) * orig_h) + abs(np.cos(rangle) * orig_w)
+            nh = abs(np.cos(rangle) * orig_h) + abs(np.sin(rangle) * orig_w)
+            rot_mat = cv2.getRotationMatrix2D((nw * 0.5, nh * 0.5), angle, 1.0)
+            rot_move = np.dot(rot_mat,
+                              np.array([(nw - orig_w) * 0.5,
+                                        (nh - orig_h) * 0.5, 0]))
+            rot_mat[0, 2] += rot_move[0]
+            rot_mat[1, 2] += rot_move[1]
+            pts_h = np.concatenate(
+                [poly_in_crop.astype(np.float32),
+                 np.ones((len(poly_in_crop), 1), dtype=np.float32)], axis=1)
+            rotated_poly = (rot_mat @ pts_h.T).T.astype(np.float32)
+            rotated_poly[:, 0] += paste_x
+            rotated_poly[:, 1] += paste_y
+            return src_img, rotated_poly          # N-point polygon annotation
+
+        # 4-point case: shift the bounding-rect annotation
+        rect_box[:, 0] += paste_x
+        rect_box[:, 1] += paste_y
+        return src_img, rect_box
 
     def select_coord(self, src_polys, box, endx, endy):
         if self.limit_paste:

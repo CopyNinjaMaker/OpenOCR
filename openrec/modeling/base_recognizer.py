@@ -19,6 +19,7 @@ class BaseRecognizer(nn.Module):
         super(BaseRecognizer, self).__init__()
         in_channels = config.get('in_channels', 3)
         self.use_wd = config.get('use_wd', True)
+        self.freeze_backbone = config.get('freeze_backbone', False)
         # build transfrom,
         # for rec, transfrom can be TPS,None
         if 'Transform' not in config or config['Transform'] is None:
@@ -37,6 +38,9 @@ class BaseRecognizer(nn.Module):
             config['Encoder']['in_channels'] = in_channels
             self.encoder = build_encoder(config['Encoder'])
             in_channels = self.encoder.out_channels
+            if self.freeze_backbone:
+                for param in self.encoder.parameters():
+                    param.requires_grad = False
 
         # build decoder
         if 'Decoder' not in config or config['Decoder'] is None:
@@ -45,6 +49,12 @@ class BaseRecognizer(nn.Module):
             self.use_decoder = True
             config['Decoder']['in_channels'] = in_channels
             self.decoder = build_decoder(config['Decoder'])
+
+    def train(self, mode=True):
+        super().train(mode)
+        if mode and self.use_encoder and self.freeze_backbone:
+            self.encoder.eval()
+        return self
 
     @torch.jit.ignore
     def no_weight_decay(self):

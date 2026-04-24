@@ -19,6 +19,8 @@ class BaseDetector(nn.Module):
         super(BaseDetector, self).__init__()
         in_channels = config.get('in_channels', 3)
         self.use_wd = config.get('use_wd', True)
+        self.freeze_backbone = config.get('freeze_backbone', False)
+        self.freeze_neck = config.get('freeze_neck', False)
 
         # build backbone
         if 'Backbone' not in config or config['Backbone'] is None:
@@ -28,6 +30,9 @@ class BaseDetector(nn.Module):
             config['Backbone']['in_channels'] = in_channels
             self.backbone = build_backbone(config['Backbone'])
             in_channels = self.backbone.out_channels
+            if self.freeze_backbone:
+                for param in self.backbone.parameters():
+                    param.requires_grad = False
 
         # build neck
         if 'Neck' not in config or config['Neck'] is None:
@@ -37,6 +42,9 @@ class BaseDetector(nn.Module):
             config['Neck']['in_channels'] = in_channels
             self.neck = build_neck(config['Neck'])
             in_channels = self.neck.out_channels
+            if self.freeze_neck:
+                for param in self.neck.parameters():
+                    param.requires_grad = False
 
         # build head
         if 'Head' not in config or config['Head'] is None:

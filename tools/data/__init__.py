@@ -11,6 +11,8 @@ from torch.utils.data import DataLoader, DistributedSampler
 # 定义支持的 Dataset 类及其对应的模块路径
 DATASET_MODULES = {
     'SimpleDataSet': 'tools.data.simple_dataset',
+    'ConcatDataSet': 'tools.data.simple_dataset',
+    'InterleaveDataSet': 'tools.data.simple_dataset',
     'LMDBDataSet': 'tools.data.lmdb_dataset',
     'TextLMDBDataSet': 'tools.data.text_lmdb_dataset',
     'MultiScaleDataSet': 'tools.data.simple_dataset',
@@ -53,7 +55,7 @@ def build_dataloader(config, mode, logger, seed=None, epoch=1, task='rec'):
     dataset_module = importlib.import_module(DATASET_MODULES[module_name])
     dataset_class = getattr(dataset_module, module_name)
     dataset = dataset_class(config, mode, logger, seed, epoch=epoch, task=task)
-
+    # dataset[0]
     # DataLoader 配置
     loader_config = config[mode]['loader']
     num_workers = loader_config['num_workers']
@@ -114,6 +116,7 @@ def build_dataloader(config, mode, logger, seed=None, epoch=1, task='rec'):
                 collate_fn=collate_fn,
                 batch_size=batch_size,
                 drop_last=drop_last,
+                shuffle=shuffle if sampler is None else False,
             )
         else:
             data_loader = DataLoader(

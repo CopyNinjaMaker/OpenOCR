@@ -6,6 +6,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from opendet.preprocess.crop_paste import CopyPaste
+from opendet.preprocess.iaa_augment import IaaAugment
+from opendet.preprocess.crop_resize import EastRandomCropData
+
 
 class KeepKeys:
 
@@ -74,13 +78,22 @@ class DecodeImagePIL:
         data['image'] = img
         return data
 
-
+import os,  random
 def transform(data, ops=None):
     """transform."""
     if ops is None:
         ops = []
     for op in ops:
         data = op(data)
+        # if isinstance(op, EastRandomCropData):
+        #     #将polys在image上进行绘制并保存到temp_dir中
+        #     temp_dir = './temp'
+        #     os.makedirs(temp_dir, exist_ok=True)
+        #     temp_file = os.path.join(temp_dir, f'{random.randint(0, 100)}.png')
+        #     for poly in data['polys']:
+        #         pts = np.array(poly).reshape((-1, 1, 2)).astype(np.int32)
+        #         cv2.polylines(data['image'], [pts], True, (0, 0, 255), 2)
+        #     cv2.imwrite(temp_file, data['image'])
         if data is None:
             return None
     return data

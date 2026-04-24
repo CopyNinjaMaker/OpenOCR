@@ -4,8 +4,9 @@ __all__ = ['build_backbone']
 def build_backbone(config):
     # det backbone
     from .repvit import RepSVTR_det
+    from .resnet import ResNet50_det
 
-    support_dict = ['RepSVTR_det']
+    support_dict = ['RepSVTR_det', 'ResNet50_det']
 
     module_name = config.pop('name')
     assert module_name in support_dict, Exception(

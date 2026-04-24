@@ -22,7 +22,7 @@ from tools.utils.utility import get_image_file_list, check_and_read
 from tools.infer_rec import OpenRecognizer
 from tools.infer_det import OpenDetector
 from tools.engine.config import Config
-from tools.infer.utility import get_rotate_crop_image, get_minarea_rect_crop, draw_ocr_box_txt
+from tools.infer.utility import get_rotate_crop_image, get_poly_crop_image, draw_ocr_box_txt
 from tools.utils.logging import get_logger
 
 root_dir = Path(__file__).resolve().parent
@@ -164,9 +164,11 @@ class OpenOCRE2E(object):
             dt_boxes = self.text_detector.crop_infer(
                 img_numpy=img_numpy)[0]['boxes']
         else:
+            det_kwargs = dict(kwargs)
+            det_kwargs.setdefault('box_type', self.det_box_type)
             det_res = self.text_detector(img_numpy=img_numpy,
                                          return_mask=return_mask,
-                                         **kwargs)[0]
+                                         **det_kwargs)[0]
             dt_boxes = det_res['boxes']
         # logger.info(dt_boxes)
         det_time_cost = time.time() - start
@@ -183,7 +185,7 @@ class OpenOCRE2E(object):
             if self.det_box_type == 'quad':
                 img_crop = get_rotate_crop_image(ori_img, tmp_box)
             else:
-                img_crop = get_minarea_rect_crop(ori_img, tmp_box)
+                img_crop = get_poly_crop_image(ori_img, tmp_box)
             img_crop_list.append(img_crop)
 
         start = time.time()

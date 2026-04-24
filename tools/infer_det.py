@@ -328,6 +328,85 @@ class OpenDetector(object):
             results.append(info)
         return results
 
+def get_detector(cfg_path,
+                 backend=None,
+                 onnx_model_path=None,
+                 use_gpu='auto',
+                 numId=0):
+    if isinstance(cfg_path, (str, os.PathLike)):
+        cfg = Config(str(cfg_path)).cfg
+    elif isinstance(cfg_path, dict):
+        cfg = cfg_path
+    else:
+        raise TypeError('cfg_path must be a config path or config dict')
+
+    if backend is not None:
+        cfg.setdefault('Global', {})
+        cfg['Global']['backend'] = backend
+    if onnx_model_path is not None:
+        cfg.setdefault('Global', {})
+        cfg['Global']['onnx_model_path'] = onnx_model_path
+
+    model = OpenDetector(
+        cfg,
+        backend=backend or cfg.get('Global', {}).get('backend', 'torch'),
+        onnx_model_path=onnx_model_path,
+        use_gpu=use_gpu,
+        numId=numId,
+    )
+    return model
+
+def infer_det(img_path,cfg_path,
+                 backend=None,
+                 onnx_model_path=None,
+                 use_gpu='auto',
+                 numId=0):
+    model = get_detector(cfg_path, backend, onnx_model_path, use_gpu, numId)
+    preds_result = model(img_path=img_path)[0]
+    boxes = preds_result['boxes']
+    src_img = cv2.imread(img_path) if isinstance(img_path, str) else img_path
+    save_res_path = 'temp/temp.png'
+    draw_det_res(boxes, src_img, img_path, save_res_path)
+    return src_img
+
+def gradio_infer(cfg_path):
+    import gradio as gr
+
+    model = get_detector(cfg_path)
+
+    def _predict(image):
+        if image is None:
+            return None
+        preds_result = model(img_numpy=image)[0]
+        boxes = preds_result['boxes']
+        vis_img = image.copy()
+        for box in boxes:
+            box = np.array(box).astype(np.int32).reshape((-1, 1, 2))
+            cv2.polylines(vis_img,
+                          [box],
+                          True,
+                          color=(255, 255, 0),
+                          thickness=2)
+        return vis_img
+
+    def _rotate_image(image):
+        if image is None:
+            return None
+        rotated = np.ascontiguousarray(np.rot90(image, k=1))
+        return rotated
+
+    with gr.Blocks(title='OpenOCR Detection Demo') as demo:
+        gr.Markdown('## OpenOCR Detection Demo')
+        with gr.Row():
+            input_image = gr.Image(type='numpy', label='Input Image')
+            output_image = gr.Image(type='numpy', label='Detection Result')
+        with gr.Row():
+            rotate_btn = gr.Button('Rotate 90°')
+            detect_btn = gr.Button('Detect')
+
+        detect_btn.click(_predict, inputs=input_image, outputs=output_image)
+        rotate_btn.click(_rotate_image, inputs=input_image, outputs=input_image)
+    return demo
 
 def main(cfg):
     is_visualize = cfg['Global'].get('is_visualize', False)
@@ -366,6 +445,7 @@ def main(cfg):
 
 if __name__ == '__main__':
     FLAGS = ArgsParser().parse_args()
+    print(FLAGS)
     cfg = Config(FLAGS.config)
     FLAGS = vars(FLAGS)
     opt = FLAGS.pop('opt')

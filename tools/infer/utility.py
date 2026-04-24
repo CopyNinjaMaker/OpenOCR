@@ -164,24 +164,37 @@ def draw_ocr_box_txt(
     return np.array(img_show)
 
 
-def get_rotate_crop_image(img, points):
-    """
-    img_height, img_width = img.shape[0:2]
-    left = int(np.min(points[:, 0]))
-    right = int(np.max(points[:, 0]))
-    top = int(np.min(points[:, 1]))
-    bottom = int(np.max(points[:, 1]))
-    img_crop = img[top:bottom, left:right, :].copy()
-    points[:, 0] = points[:, 0] - left
-    points[:, 1] = points[:, 1] - top
-    """
-    assert len(points) == 4, 'shape of points must be 4*2'
+def order_points_clockwise(points):
+    points = np.array(points, dtype=np.float32)
+    rect = np.zeros((4, 2), dtype=np.float32)
+    s = points.sum(axis=1)
+    diff = np.diff(points, axis=1)
+    rect[0] = points[np.argmin(s)]
+    rect[2] = points[np.argmax(s)]
+    rect[1] = points[np.argmin(diff)]
+    rect[3] = points[np.argmax(diff)]
+    return rect
+
+
+def _normalize_crop_output(dst_img):
+    if dst_img is None or dst_img.size == 0:
+        return dst_img
+    dst_img_height, dst_img_width = dst_img.shape[0:2]
+    if dst_img_width > 0 and dst_img_height * 1.0 / dst_img_width >= 1.5:
+        dst_img = np.rot90(dst_img)
+    return dst_img
+
+
+def _get_warped_crop(img, points):
+    points = np.array(points, dtype=np.float32)
     img_crop_width = int(
         max(np.linalg.norm(points[0] - points[1]),
             np.linalg.norm(points[2] - points[3])))
     img_crop_height = int(
         max(np.linalg.norm(points[0] - points[3]),
             np.linalg.norm(points[1] - points[2])))
+    img_crop_width = max(img_crop_width, 1)
+    img_crop_height = max(img_crop_height, 1)
     pts_std = np.float32([
         [0, 0],
         [img_crop_width, 0],
@@ -196,31 +209,93 @@ def get_rotate_crop_image(img, points):
         borderMode=cv2.BORDER_REPLICATE,
         flags=cv2.INTER_CUBIC,
     )
-    dst_img_height, dst_img_width = dst_img.shape[0:2]
-    if dst_img_height * 1.0 / dst_img_width >= 1.5:
-        dst_img = np.rot90(dst_img)
-    return dst_img
+    return dst_img, M
+
+
+def get_rotate_crop_image(img, points):
+    """
+    img_height, img_width = img.shape[0:2]
+    left = int(np.min(points[:, 0]))
+    right = int(np.max(points[:, 0]))
+    top = int(np.min(points[:, 1]))
+    bottom = int(np.max(points[:, 1]))
+    img_crop = img[top:bottom, left:right, :].copy()
+    points[:, 0] = points[:, 0] - left
+    points[:, 1] = points[:, 1] - top
+    """
+    assert len(points) == 4, 'shape of points must be 4*2'
+    dst_img, _ = _get_warped_crop(img, order_points_clockwise(points))
+    return _normalize_crop_output(dst_img)
+
+
+def get_poly_crop_image(img, points, pad_pixels=2, bg_value=255,
+                        return_alpha_mask=False):
+    """Crop a polygon region from img.
+
+    When return_alpha_mask=True returns a 3-tuple (crop_img, alpha_mask, poly_in_crop):
+      - alpha_mask   : uint8 (0/255) marking the polygon area in crop coordinates.
+      - poly_in_crop : float32 Nx2 array of polygon vertices in crop coordinates,
+                       or None for the 4-point case (full rectangle).
+    All three arrays are kept in sync through the optional rot90 normalisation.
+    The mask / poly can be used to paste only the polygon area, or to record
+    the correct N-point annotation after a copy-paste augmentation.
+    """
+    points = np.array(points, dtype=np.float32)
+    if len(points) < 4:
+        raise ValueError('shape of points must be Nx2 and N >= 4')
+    if len(points) == 4:
+        crop = get_rotate_crop_image(img, points)
+        if return_alpha_mask:
+            h, w = crop.shape[:2]
+            full_mask = np.full((h, w), 255, dtype=np.uint8)
+            return crop, full_mask, None   # None → caller uses bounding rect
+        return crop
+
+    rect = cv2.minAreaRect(points.astype(np.float32))
+    rect_points = order_points_clockwise(cv2.boxPoints(rect))
+    warped, M = _get_warped_crop(img, rect_points)
+
+    warped_poly = cv2.perspectiveTransform(points.reshape(1, -1, 2), M)[0]
+    warped_poly_int = np.round(warped_poly).astype(np.int32)
+
+    mask = np.zeros(warped.shape[:2], dtype=np.uint8)
+    cv2.fillPoly(mask, [warped_poly_int], 255)
+
+    crop_img = np.full_like(warped, bg_value)
+    crop_img[mask > 0] = warped[mask > 0]
+
+    x, y, w, h = cv2.boundingRect(warped_poly_int)
+    x0 = max(x - pad_pixels, 0)
+    y0 = max(y - pad_pixels, 0)
+    x1 = min(x + w + pad_pixels, crop_img.shape[1])
+    y1 = min(y + h + pad_pixels, crop_img.shape[0])
+    crop_img = crop_img[y0:y1, x0:x1]
+    mask_cropped = mask[y0:y1, x0:x1]
+
+    # Polygon coordinates in the tight-crop coordinate system.
+    poly_in_crop = warped_poly.astype(np.float32) - np.array([x0, y0],
+                                                              dtype=np.float32)
+
+    # Normalise orientation: tall images are rotated 90° CCW; keep everything in sync.
+    # np.rot90 CCW: new_x = old_y,  new_y = old_W - 1 - old_x
+    if (crop_img.shape[0] > 0 and crop_img.shape[1] > 0
+            and crop_img.shape[0] * 1.0 / crop_img.shape[1] >= 1.5):
+        old_w = crop_img.shape[1]
+        crop_img = np.rot90(crop_img)
+        mask_cropped = np.rot90(mask_cropped)
+        poly_rot = np.zeros_like(poly_in_crop)
+        poly_rot[:, 0] = poly_in_crop[:, 1]
+        poly_rot[:, 1] = old_w - 1 - poly_in_crop[:, 0]
+        poly_in_crop = poly_rot
+
+    if return_alpha_mask:
+        return crop_img, mask_cropped, poly_in_crop
+    return crop_img
 
 
 def get_minarea_rect_crop(img, points):
     bounding_box = cv2.minAreaRect(np.array(points).astype(np.int32))
-    points = sorted(list(cv2.boxPoints(bounding_box)), key=lambda x: x[0])
-
-    index_a, index_b, index_c, index_d = 0, 1, 2, 3
-    if points[1][1] > points[0][1]:
-        index_a = 0
-        index_d = 1
-    else:
-        index_a = 1
-        index_d = 0
-    if points[3][1] > points[2][1]:
-        index_b = 2
-        index_c = 3
-    else:
-        index_b = 3
-        index_c = 2
-
-    box = [points[index_a], points[index_b], points[index_c], points[index_d]]
+    box = order_points_clockwise(cv2.boxPoints(bounding_box))
     crop_img = get_rotate_crop_image(img, np.array(box))
     return crop_img
 

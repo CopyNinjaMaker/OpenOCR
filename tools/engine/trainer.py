@@ -118,7 +118,15 @@ class Trainer(object):
         else:
             raise NotImplementedError
 
-        self.logger.info(get_parameter_number(model=self.model))
+        param_stats = get_parameter_number(model=self.model)
+        total_params = param_stats['Total']
+        trainable_params = param_stats['Trainable']
+        trainable_ratio = (trainable_params / total_params
+                           if total_params > 0 else 0.0)
+        self.logger.info(param_stats)
+        self.logger.info(
+            f"model params: trainable={trainable_params:,} / total={total_params:,} "
+            f"({trainable_ratio:.2%} trainable)")
         self.model = self.model.to(self.device)
 
         use_sync_bn = self.cfg['Global'].get('use_sync_bn', False)
@@ -155,8 +163,8 @@ class Trainer(object):
                 self.model, [self.local_rank], find_unused_parameters=False)
 
         # amp
-        self.scaler = (torch.amp.GradScaler() if self.cfg['Global'].get(
-            'use_amp', False) else None)
+        self.scaler = torch.amp.GradScaler(enabled=self.cfg['Global'].get(
+            'use_amp', False))
 
         self.logger.info(
             f'run with torch {torch.__version__} and device {self.device}')
@@ -310,13 +318,37 @@ class Trainer(object):
             self.cfg['Train']['sampler'][
                 'resume_iter'] = self.resume_iter - last_whole_epoch_global_step
 
+        copypaste_stop_epoch = self.cfg['Global'].get('copypaste_stop_epoch',
+                                                       None)
+        copypaste_removed = False
+
         last_whole_epoch_global_step = 0
         for epoch in range(start_epoch, epoch_num + 1):
+            if hasattr(self.train_dataloader, "sampler") and hasattr(self.train_dataloader.sampler, "set_epoch"):
+                self.train_dataloader.sampler.set_epoch(epoch)
             if not self.cfg['Global'].get('resume_from_iter',
                                           False):  # for unirec resume training
                 if 'sampler' in self.cfg['Train']:
                     self.cfg['Train']['sampler']['resume_iter'] = 0
-            if hasattr(self.train_dataloader, 'dataset') and self.train_dataloader.dataset is not None:
+
+            # Disable CopyPaste augmentation after copypaste_stop_epoch
+            if (copypaste_stop_epoch is not None
+                    and epoch >= copypaste_stop_epoch
+                    and not copypaste_removed):
+                transforms = self.cfg['Train']['dataset'].get('transforms', [])
+                new_transforms = [t for t in transforms if 'CopyPaste' not in t]
+                if len(new_transforms) < len(transforms):
+                    self.cfg['Train']['dataset']['transforms'] = new_transforms
+                    self.train_dataloader = build_dataloader(self.cfg,
+                                                             'Train',
+                                                             self.logger,
+                                                             epoch=epoch,
+                                                             task=self.task)
+                    self.logger.info(
+                        f'CopyPaste augmentation disabled from epoch {epoch}')
+                copypaste_removed = True
+
+            elif hasattr(self.train_dataloader, 'dataset') and self.train_dataloader.dataset is not None:
                 if self.train_dataloader.dataset.need_reset and epoch > 1:
                     self.train_dataloader = build_dataloader(self.cfg,
                                                             'Train',
@@ -349,8 +381,9 @@ class Trainer(object):
                 # use amp
                 if self.scaler:
                     with torch.amp.autocast(device_type=self.device.type,
-                                            dtype=torch.bfloat16):
-                        if self.use_transformers:
+                                            dtype=torch.bfloat16,
+                                            enabled=self.scaler._enabled):
+                        if getattr(self, 'use_transformers', False):
                             inputs = {
                                 'pixel_values': batch_tensor[0],
                                 'input_ids': None,
@@ -374,16 +407,17 @@ class Trainer(object):
                         self.scaler.step(self.optimizer)
                         self.scaler.update()
                         self.optimizer.zero_grad(set_to_none=True)
-                else:
-                    preds = self.model(batch_tensor[0], data=batch_tensor[1:])
-                    loss = self.loss_class(preds, batch_tensor)
-                    avg_loss = loss['loss']
-                    avg_loss.backward()
-                    if self.grad_clip_val > 0:
-                        torch.nn.utils.clip_grad_norm_(
-                            self.model.parameters(),
-                            max_norm=self.grad_clip_val)
-                    self.optimizer.step()
+                # else:
+                #     self.optimizer.zero_grad()
+                #     preds = self.model(batch_tensor[0], data=batch_tensor[1:])
+                #     loss = self.loss_class(preds, batch_tensor)
+                #     avg_loss = loss['loss']
+                #     avg_loss.backward()
+                #     if self.grad_clip_val > 0:
+                #         torch.nn.utils.clip_grad_norm_(
+                #             self.model.parameters(),
+                #             max_norm=self.grad_clip_val)
+                #     self.optimizer.step()
 
                 if cal_metric_during_train:  # only rec and cls need
                     post_result = self.post_process_class(preds,
@@ -537,6 +571,8 @@ class Trainer(object):
         with torch.no_grad():
             total_frame = 0.0
             total_time = 0.0
+            loss_sums = {}
+            loss_batches = 0
             pbar = tqdm(
                 total=len(self.valid_dataloader),
                 desc='eval model:',
@@ -549,8 +585,10 @@ class Trainer(object):
                 batch_numpy = [t.numpy() for t in batch]
                 start = time.time()
                 if self.scaler:
-                    with torch.cuda.amp.autocast(
-                            enabled=self.device.type == 'cuda'):
+                    with torch.amp.autocast(
+                            device_type=self.device.type,
+                            dtype=torch.bfloat16,
+                            enabled=self.scaler._enabled):
                         preds = self.model(batch_tensor[0],
                                            data=batch_tensor[1:])
                 else:

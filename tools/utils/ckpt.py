@@ -55,7 +55,7 @@ def load_ckpt(model, cfg, optimizer=None, lr_scheduler=None, logger=None):
         logger = get_logger()
     checkpoints = cfg["Global"].get("checkpoints")
     pretrained_model = cfg["Global"].get("pretrained_model")
-
+    logger.info(f'pretrained_model: {pretrained_model}')
     status = {}
     if checkpoints and os.path.exists(checkpoints):
         checkpoint = torch.load(checkpoints, map_location=torch.device("cpu"))
